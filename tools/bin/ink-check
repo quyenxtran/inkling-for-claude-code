@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# ink-check [test files...]: the final gate. Lint and guard the changed files, run the related tests, typecheck once.
+set -uo pipefail
+source "$(dirname "$0")/ink-env"
+cd "$APP"
+ink-lint; a=$?
+ink-guard; g=$?
+ink-test "$@"; b=$?
+bash -c "${INK_TYPECHECK:-npx tsc --noEmit}" 2>&1 | tail -25; c=${PIPESTATUS[0]}
+echo "ink-check: lint=$a guard=$g tests=$b typecheck=$c"
+[[ $a -eq 0 && $g -eq 0 && $b -eq 0 && $c -eq 0 ]]

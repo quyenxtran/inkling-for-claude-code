@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# claude-inkling: run Claude Code on this Linux machine with Inkling 2 Mini, served by Splash on an Apple-silicon Mac.
+# Takes the same arguments as `claude`. It books the Mac as an agent (a third agent waits), opens its own SSH tunnel
+# to Splash, and uses a separate Claude config dir, so your normal Claude sign-in is never touched.
+#
+# Every shell command runs in Claude Code's sandbox (bubblewrap). The sandbox config is
+# $INKLING_CONFIG_DIR/settings.json; see docs/security.md for what it enforces. Start it from the root of a git
+# worktree made for this one task; it may write only there.
+#
+# Required: INKLING_SSH_HOST (an SSH host alias for the Mac).
+# Optional: INKLING_REMOTE_CMD (default ~/.local/bin/inkling-server), INKLING_REMOTE_PORT (8093),
+#   INKLING_CONFIG_DIR (~/.config/claude-inkling), INKLING_CONTEXT_TOKENS (128000), INKLING_AUTOCOMPACT_PCT (80),
+#   INKLING_WAIT_SECONDS (1800), INKLING_WARM_TESTS (test files to pre-run while the agent reads),
+#   INK_APP_DIR (folder with package.json, default .), INK_TYPECHECK (default: npx tsc --noEmit).
+set -euo pipefail
+
+HOST=${INKLING_SSH_HOST:?set INKLING_SSH_HOST to an SSH host alias for the Mac running inkling-server}
+REMOTE=${INKLING_REMOTE_CMD:-'~/.local/bin/inkling-server'}
+REMOTE_PORT=${INKLING_REMOTE_PORT:-8093}
+CONFIG=${INKLING_CONFIG_DIR:-$HOME/.config/claude-inkling}
+CONTEXT_TOKENS=${INKLING_CONTEXT_TOKENS:-128000}
+AUTOCOMPACT_PCT=${INKLING_AUTOCOMPACT_PCT:-80}
+WAIT_SECONDS=${INKLING_WAIT_SECONDS:-1800}
+HARNESS=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+NAME="agent-$(hostname -s)-$$"
+MODEL=inkling-2-mini
+
+[[ -f $CONFIG/settings.json ]] || { echo "claude-inkling: $CONFIG/settings.json missing; run client/install-client.sh. Refusing to run unsandboxed." >&2; exit 1; }
+command -v bwrap >/dev/null || { echo "claude-inkling: bubblewrap (bwrap) is not installed; the sandbox needs it" >&2; exit 1; }
+WORKDIR=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+case $WORKDIR in "$HOME" | / ) echo "claude-inkling: start it inside a worktree for this task, not $WORKDIR" >&2; exit 1 ;; esac
+
+waited=0
+while true; do
+  rc=0
+  ssh "$HOST" "$REMOTE book-agent $NAME 900" >&2 || rc=$?
+  [[ $rc -eq 0 ]] && break
+  if [[ $rc -ne 4 || $waited -ge $WAIT_SECONDS ]]; then
+    echo "claude-inkling: the Mac is not available (exit $rc after ${waited}s)" >&2
+    exit 1
+  fi
+  sleep 30
+  waited=$((waited + 30))
+done
+
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+ssh -N -o ExitOnForwardFailure=yes -L "$port:127.0.0.1:$REMOTE_PORT" "$HOST" </dev/null >/dev/null 2>&1 &
+tunnel=$!
+(while sleep 300; do ssh "$HOST" "$REMOTE book-agent $NAME 900" || true; done) </dev/null >/dev/null 2>&1 &
+renewer=$!
+
+cleanup() {
+  pkill -P "$renewer" 2>/dev/null || true
+  [[ -n ${warmer:-} ]] && kill -- "-$warmer" 2>/dev/null || true
+  rm -f "${STAMP:-}"
+  kill "$renewer" "$tunnel" 2>/dev/null || true
+  ssh "$HOST" "$REMOTE release $NAME" >&2 || true
+}
+trap cleanup EXIT INT TERM
+
+for _ in $(seq 50); do
+  curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/ready" && break
+  sleep 0.2
+done
+
+STAMP_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/claude-inkling
+mkdir -p "$STAMP_DIR"
+STAMP="$STAMP_DIR/$(basename "$WORKDIR").$$"
+touch -d '-2 seconds' "$STAMP"
+APP=$WORKDIR/${INK_APP_DIR:-.}
+setsid bash -c 'cd "$1" || exit; read -ra warm <<<"$2"; [[ ${#warm[@]} -eq 0 ]] || nice -n 10 npx vitest run --reporter=dot "${warm[@]}"
+  nice -n 10 bash -c "$3"' warm "$APP" "${INKLING_WARM_TESTS:-}" "${INK_TYPECHECK:-npx tsc --noEmit}" </dev/null >/dev/null 2>&1 &
+warmer=$!
+EXTRA_SETTINGS=$(python3 -c 'import json,sys; print(json.dumps({"sandbox": {"filesystem": {"allowWrite": ["/" + sys.argv[1]]}}}))' "$WORKDIR")
+rc=0
+env PATH="$HARNESS/tools/bin:$PATH" INKLING_WORKDIR="$WORKDIR" INKLING_STAMP="$STAMP" CLAUDE_CONFIG_DIR="$CONFIG" \
+  ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ANTHROPIC_API_KEY=local \
+  ANTHROPIC_MODEL=$MODEL ANTHROPIC_SMALL_FAST_MODEL=$MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL=$MODEL \
+  ANTHROPIC_DEFAULT_SONNET_MODEL=$MODEL ANTHROPIC_DEFAULT_OPUS_MODEL=$MODEL \
+  CLAUDE_CODE_MAX_CONTEXT_TOKENS="$CONTEXT_TOKENS" CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="$AUTOCOMPACT_PCT" \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 \
+  claude --settings "$EXTRA_SETTINGS" "$@" || rc=$?
+exit $rc

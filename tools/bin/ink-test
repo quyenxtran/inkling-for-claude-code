@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# ink-test [test files...]: vitest on the given tests, the changed tests, and every test that imports a changed file.
+# Prints only the totals on success and the failures (without stack frames) otherwise.
+set -uo pipefail
+source "$(dirname "$0")/ink-env"
+cd "$APP"
+tests=()
+for t in "$@"; do tests+=("${t#"$APP_REL"/}"); done
+while read -r f; do
+  [[ -z $f ]] && continue
+  case $f in *.test.* | *.spec.*) tests+=("$f"); continue ;; esac
+  base=$(basename "${f%.*}")
+  while read -r t; do tests+=("${t#./}"); done < <(grep -rlE --exclude-dir=node_modules --include='*.test.*' --include='*.spec.*' "from ['\"][^'\"]*/$base['\"]" . 2>/dev/null)
+done < <(ink-changed)
+mapfile -t tests < <(printf '%s\n' "${tests[@]}" | sort -u | grep .)
+[[ ${#tests[@]} -eq 0 ]] && { echo "ink-test: no tests found; pass test files"; exit 1; }
+echo "ink-test: ${#tests[@]} files"
+out=$(mktemp)
+npx vitest run --reporter=dot "${tests[@]}" > "$out" 2>&1
+rc=$?
+if [[ $rc -eq 0 ]]; then grep -E "Test Files|Tests " "$out"; else grep -vE "^\s*$" "$out" | grep -v "^ *at " | tail -60; fi
+rm -f "$out"
+exit "$rc"

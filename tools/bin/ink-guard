@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""ink-guard: fast checks on the lines added since HEAD (plus untracked files), for work that is not committed yet.
+Checks: comments, type assertions other than `as const`, explicit any, eslint-disable without a `-- reason`, focused
+or skipped tests, machine paths; and files that grew past INK_MAX_LINES (400) or INK_MAX_BYTES (5000).
+Turn checks off with INK_GUARD_SKIP, a comma list of names: comment, assertion, any, eslint-disable, focused, path, size.
+A comment is allowed when it holds `keep: <reason>`, or is a tool directive such as @vitest-environment."""
+import os
+import re
+import subprocess
+import sys
+
+root = os.environ.get("INKLING_WORKDIR") or subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+app = os.environ.get("INK_APP_DIR", ".")
+skip = {s.strip() for s in os.environ.get("INK_GUARD_SKIP", "").split(",") if s.strip()}
+max_lines = int(os.environ.get("INK_MAX_LINES", "400"))
+max_bytes = int(os.environ.get("INK_MAX_BYTES", "5000"))
+CODE = (".ts", ".tsx", ".mjs", ".cjs", ".js", ".jsx")
+CHECKS = [
+    ("comment", "comment", re.compile(r"(^|[\s;{}(),])(//(?!/)|/\*)")),
+    ("assertion", "type assertion (only `as const` allowed)", re.compile(r"[\w)\]>}]\s+as\s+(?!const\b)(unknown\b|any\b|[A-Z{\[(]|\w+\[\])")),
+    ("any", "explicit any", re.compile(r"(:\s*any\b|<any>|\bany\[\])")),
+    ("eslint-disable", "eslint-disable without a reason", re.compile(r"eslint-disable(?!.*--\s*\S)")),
+    ("focused", "focused or skipped test", re.compile(r"\b(it|test|describe)\.(only|skip|todo)\b|\b(xit|xdescribe|fit|fdescribe)\(")),
+    ("path", "machine path", re.compile(r"/(home|Users)/[\w.-]+/")),
+]
+ALLOWED_COMMENT = re.compile(r"@vitest-environment\b|@jest-environment\b|@ts-nocheck\b|@ts-check\b|@ts-expect-error\s+\S|eslint-(disable|enable|env)\S*.*--\s*\S|(^|\s)keep:\s*\S")
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True).stdout
+
+
+def added_lines():
+    file, line = None, 0
+    for raw in git("diff", "-U0", "--no-color", "HEAD", "--", app).splitlines():
+        if raw.startswith("+++ "):
+            file = raw[6:] if raw.startswith("+++ b/") else None
+        elif raw.startswith("@@"):
+            line = int(re.search(r"\+(\d+)", raw).group(1))
+        elif raw.startswith("+") and file:
+            yield file, line, raw[1:]
+            line += 1
+    for f in git("ls-files", "--others", "--exclude-standard", "--", app).splitlines():
+        if not f.endswith(CODE):
+            continue
+        try:
+            text = open(os.path.join(root, f), errors="replace").read()
+        except OSError:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            yield f, n, line
+
+
+def strip_strings(text):
+    return re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`', '""', text)
+
+
+def line_problems(f, n, text):
+    code = strip_strings(text)
+    for key, name, pat in CHECKS:
+        if key in skip or (key == "comment" and ALLOWED_COMMENT.search(text)):
+            continue
+        if pat.search(text if key in ("path", "eslint-disable") else code):
+            yield f"{f}:{n}: {name}: {text.strip()[:120]}"
+
+
+def size_problems(f):
+    path = os.path.join(root, f)
+    if "size" in skip or not os.path.exists(path):
+        return
+    data = open(path, "rb").read()
+    old = subprocess.run(["git", "-C", root, "show", f"HEAD:{f}"], capture_output=True).stdout
+    if len(data) > max_bytes and len(data) > len(old):
+        yield f"{f}: {len(data)} bytes, over {max_bytes} and grew (was {len(old) or 'new'})"
+    lines = data.count(b"\n")
+    if lines > max_lines and lines > old.count(b"\n"):
+        yield f"{f}: {lines} lines, over {max_lines} and grew"
+
+
+def main():
+    problems, files = [], set()
+    for f, n, text in added_lines():
+        if f.endswith(CODE) and "/node_modules/" not in f:
+            files.add(f)
+            problems += line_problems(f, n, text)
+    for f in sorted(files):
+        problems += size_problems(f)
+    for p in problems:
+        print(p)
+    print(f"ink-guard: {len(problems)} problems in {len(files)} changed files")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

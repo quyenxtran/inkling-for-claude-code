@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""ink-replace OLD NEW [OLD NEW ...] -- FILE...
+Replaces exact text (not a regex) in every listed file in one call, without the Read-before-Edit round trip that
+Claude Code's Edit tool needs. Files may be given relative to the worktree, to INK_APP_DIR, or absolute. Prints the
+count per file and exits 1 when a pair matched nowhere, so a typo shows at once."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def resolve(root, name):
+    app = root / os.environ.get("INK_APP_DIR", ".")
+    return next((p for p in (root / name, app / name, Path(name)) if p.is_file()), None)
+
+
+def main(argv):
+    if "--" not in argv or argv.index("--") % 2 or argv.index("--") == 0:
+        print("usage: ink-replace OLD NEW [OLD NEW ...] -- FILE...", file=sys.stderr)
+        return 2
+    cut = argv.index("--")
+    pairs = list(zip(argv[:cut:2], argv[1:cut:2]))
+    root = Path(os.environ.get("INKLING_WORKDIR") or subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or ".")
+    used = [0] * len(pairs)
+    for name in argv[cut + 1:]:
+        path = resolve(root, name)
+        if path is None:
+            print(f"{name}: not found")
+            continue
+        text, counts = path.read_text(), []
+        for i, (old, new) in enumerate(pairs):
+            n = text.count(old)
+            if n:
+                text = text.replace(old, new)
+                used[i] += n
+                counts.append(f"{n}x pair {i + 1}")
+        if counts:
+            path.write_text(text)
+        print(f"{name}: {', '.join(counts) or 'no change'}")
+    missing = [i for i, n in enumerate(used) if not n]
+    for i in missing:
+        print(f"pair {i + 1} matched nowhere: {pairs[i][0][:80]!r}")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

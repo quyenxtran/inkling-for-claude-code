@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# ink-lint: eslint on the files changed in this run only, with a cache (seconds instead of a whole-repo lint).
+set -uo pipefail
+source "$(dirname "$0")/ink-env"
+cd "$APP"
+mapfile -t files < <(ink-changed)
+[[ ${#files[@]} -eq 0 ]] && { echo "ink-lint: no changed files"; exit 0; }
+npx eslint --cache --cache-location .cache/eslint-ink/ "${files[@]}" 2>&1 | tail -40
+rc=${PIPESTATUS[0]}
+[[ $rc -eq 0 ]] && echo "ink-lint: clean (${#files[@]} files)"
+exit "$rc"

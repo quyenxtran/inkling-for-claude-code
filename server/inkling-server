@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""inkling-server: a shared, off-by-default Splash server for Inkling 2 Mini on an Apple-silicon Mac.
+
+  inkling-server book NAME SECONDS        book, then reuse or start Splash (exit 3: busy or short on memory)
+  inkling-server book-agent NAME SECONDS  same, for coding agents; NAME starts with agent- (exit 4: cap reached)
+  inkling-server release NAME             drop a booking; stops Splash when nothing else is booked
+  inkling-server status                   bookings and whether Splash answers
+
+A job books the Mac, reuses a running Splash or starts one, and releases the booking when done. Splash stops once
+nothing is booked, so the model holds no memory while idle. Coding agents have their own cap (INKLING_AGENT_MAX,
+default 2), because Splash prefills one prompt at a time and a third long prompt only queues.
+Settings come from the environment; see inkling_config.py."""
+
+import sys
+
+from inkling_bookings import AGENT_PREFIX, active_bookings, book, book_agent, release
+from inkling_config import AGENT_MAX, BOOKINGS, LOGS, PORT
+from inkling_splash import Busy, ensure_up, ready, stop_unbooked
+
+
+def cmd_book(kind, name, seconds):
+    if kind == "book-agent":
+        if not name.startswith(AGENT_PREFIX):
+            print(f"inkling-server: agent bookings start with {AGENT_PREFIX}", file=sys.stderr)
+            return 2
+        if not book_agent(name, seconds, BOOKINGS, AGENT_MAX):
+            print(f"inkling-server: {AGENT_MAX} agents already booked; wait and try again")
+            return 4
+    else:
+        book(name, seconds, BOOKINGS)
+    try:
+        state = ensure_up(LOGS / f"splash-{name}.log")
+    except Busy as e:
+        release(name, BOOKINGS)
+        print(f"inkling-server: busy: {e}")
+        return 3
+    except RuntimeError as e:
+        release(name, BOOKINGS)
+        print(f"inkling-server: {e}")
+        return 1
+    print(f"inkling-server: {state} Splash on 127.0.0.1:{PORT}, booked for {name}")
+    return 0
+
+
+def main(argv):
+    if len(argv) == 3 and argv[0] in ("book", "book-agent"):
+        return cmd_book(argv[0], argv[1], int(argv[2]))
+    if len(argv) == 2 and argv[0] == "release":
+        release(argv[1], BOOKINGS)
+        held = active_bookings(BOOKINGS)
+        stopped = not held and stop_unbooked()
+        print(f"inkling-server: released {argv[1]}; "
+              + (f"still booked: {', '.join(held)}" if held else "Splash stopped" if stopped else "Splash was not running"))
+        return 0
+    if argv == ["status"]:
+        print(f"bookings: {', '.join(active_bookings(BOOKINGS)) or 'none'}; Splash on {PORT}: {'ready' if ready() else 'off'}")
+        return 0
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

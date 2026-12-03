@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# ink-changed: source files changed since this claude-inkling run started, relative to the app folder.
+# Uses file times against $INKLING_STAMP, so it needs no git (git may be read-only in the sandbox).
+set -euo pipefail
+source "$(dirname "$0")/ink-env"
+stamp=${INKLING_STAMP:?run inside claude-inkling}
+cd "$APP"
+find . \( "${PRUNE[@]}" \) -prune -o -newer "$stamp" -type f \
+  \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' \) -print 2>/dev/null \
+  | sed 's#^\./##' | sort

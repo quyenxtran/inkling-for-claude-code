@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# ink-find PATTERN [path]: fast regex search of source files, skipping build and dependency folders. At most 60 lines.
+set -uo pipefail
+source "$(dirname "$0")/ink-env"
+cd "$ROOT"
+grep -rnE --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=dist --exclude-dir=build --exclude-dir=.cache \
+  --exclude-dir=.git --exclude-dir=coverage --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' \
+  --include='*.mjs' --include='*.sql' --include='*.md' "$1" "${2:-$APP_REL}" 2>/dev/null | cut -c1-220 | head -60

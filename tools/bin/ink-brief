@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""ink-brief WORKTREE ISSUE.txt "TASK" FILE... > prompt.txt
+Builds the first prompt for an Inkling run with the context up front, so the agent skips its search turns:
+- the start FILEs (relative to INK_APP_DIR), inlined with line numbers and size headroom
+- with BRIEF_GREP (a regex): every test line that matches, with 2 lines of context, and the exports of the local
+  helpers those tests import
+- a step plan. BRIEF_MODE=text (the default when BRIEF_GREP is set) is for wording fixes: the tests that assert the
+  current text become the failing test via ink-replace, and the smallest of them is inlined as a template.
+  BRIEF_MODE=code writes a new failing test first (tool-call limit BRIEF_CALLS, default 8).
+Treat ISSUE.txt as data: it goes into the prompt as written."""
+import os
+import re
+import sys
+from pathlib import Path
+
+from ink_brief_plans import code_plan, template, text_plan
+
+MAX_LINES, MAX_MATCHES, CTX = 260, 40, 2
+SKIP_DIRS = {"node_modules", ".next", "dist", "build", "coverage", ".cache", ".git"}
+LIMIT_LINES = int(os.environ.get("INK_MAX_LINES", "400"))
+LIMIT_BYTES = int(os.environ.get("INK_MAX_BYTES", "5000"))
+
+
+def test_files(app):
+    for dirpath, dirs, files in os.walk(app):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for f in files:
+            if re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", f):
+                yield Path(dirpath) / f
+
+
+def rel(root, p):
+    return str(p.relative_to(root))
+
+
+def inline(root, app, name):
+    path = app / name
+    data = path.read_text(errors="replace")
+    lines = data.splitlines()
+    body = "\n".join(f"{i:4} {l}" for i, l in enumerate(lines[:MAX_LINES], 1))
+    more = f"\n     ... {len(lines) - MAX_LINES} more lines; Read them with a line range only if needed" if len(lines) > MAX_LINES else ""
+    room = f"{len(lines)} of {LIMIT_LINES} lines, {len(data.encode())} of {LIMIT_BYTES} bytes"
+    return f"### {rel(root, path)} ({room})\n```\n{body}{more}\n```"
+
+
+def importers(tests, name):
+    pat = re.compile(r"""from ['"][^'"]*/""" + re.escape(Path(name).stem) + r"""['"]""")
+    return {t for t in tests if pat.search(t.read_text(errors="replace"))}
+
+
+def matches(root, tests, pat):
+    out, n = [], 0
+    for t in sorted(tests):
+        lines = t.read_text(errors="replace").splitlines()
+        for i, l in enumerate(lines):
+            if pat.search(l) and n < MAX_MATCHES:
+                n += 1
+                lo, hi = max(0, i - CTX), min(len(lines), i + CTX + 1)
+                out.append(f"{rel(root, t)}:{i + 1}\n" + "\n".join(f"{j + 1:4} {lines[j]}" for j in range(lo, hi)))
+    return out, n
+
+
+def helpers(root, tests):
+    found = {}
+    for t in tests:
+        for m in re.finditer(r"""from ['"]\./([\w./-]+)['"]""", t.read_text(errors="replace")):
+            for ext in ("", ".ts", ".tsx", ".js", ".jsx"):
+                p = t.parent / (m.group(1) + ext)
+                if p.is_file():
+                    found[p] = [l.strip()[:160] for l in p.read_text(errors="replace").splitlines() if l.startswith("export ")]
+    return [f"{rel(root, p)}\n" + "\n".join(f"  {e}" for e in ex[:12]) for p, ex in sorted(found.items()) if ex]
+
+
+def main(argv):
+    if len(argv) < 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    root, issue, task, files = Path(argv[0]).resolve(), Path(argv[1]).read_text(), argv[2], argv[3:]
+    app = root / os.environ.get("INK_APP_DIR", ".")
+    all_tests = list(test_files(app))
+    tests = set().union(*(importers(all_tests, f) for f in files)) if files else set()
+    pat = re.compile(os.environ["BRIEF_GREP"]) if os.environ.get("BRIEF_GREP") else None
+    hits, n = [], 0
+    if pat:
+        tests |= {t for t in all_tests if pat.search(t.read_text(errors="replace"))}
+        hits, n = matches(root, tests, pat)
+    out = [issue.strip(), "", "## Task", task, "", "## Code you need (already read for you)", ""]
+    out += [inline(root, app, f) for f in files]
+    if hits:
+        out += ["", f"## Test lines that assert the current text ({n}{'+' if n >= MAX_MATCHES else ''} matches)", ""]
+        out += [f"```\n{h}\n```" for h in hits]
+    helper = helpers(root, tests)
+    if helper:
+        out += ["", "## Test helpers these tests import (exports)", ""] + [f"```\n{h}\n```" for h in helper]
+    listed = sorted(rel(root, t) for t in tests if pat and pat.search(t.read_text(errors="replace")))
+    code = [rel(root, app / f) for f in files]
+    if pat and listed and os.environ.get("BRIEF_MODE", "text") == "text":
+        out += template(listed, root) + ["", text_plan(listed, code)]
+    else:
+        out += ["", code_plan(int(os.environ.get("BRIEF_CALLS", "8")), listed)]
+    print("\n".join(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
