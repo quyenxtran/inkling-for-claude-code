@@ -57,7 +57,7 @@ claude-inkling -p "$(cat brief.txt)"
 git diff
 ```
 
-Review the diff, run your real gates, and commit it yourself. `skills/inkling-delegate/SKILL.md` has the full reviewer workflow. Copy it to `~/.claude/skills/` to use it from your main Claude Code.
+Review the diff, run your real gates and commit it yourself. For the full reviewer workflow, copy `skills/inkling-delegate` to `~/.claude/skills/`.
 
 ## Settings
 
@@ -68,6 +68,11 @@ Everything is an environment variable; see [docs/settings.md](docs/settings.md).
 - **Speed:** about 2.5–3 minutes is the floor for a small fix. Inkling reasons for about 3,500 tokens at each decision point, and neither Claude Code's effort setting nor Splash's thinking budget caps it. For more fixes per hour, run two agents at once.
 - **Scope:** keep it to small, single-area fixes. Bugs that cross UI, API and database layers failed in testing even with more time.
 - **Review:** the wording Inkling writes is usually right but plain; read every diff.
+
+## Testing and history
+
+- [docs/testing.md](docs/testing.md): unit tests (`python3 -m unittest discover -s tests`), the server check and the end-to-end check.
+- [docs/improvements.md](docs/improvements.md): each change from 922 s to about 165 s, the log evidence behind it, and what did not help.
 
 ## Security
 
