@@ -1,4 +1,4 @@
-# inkling-harness
+# inkling-for-claude-code
 
 Run [Claude Code](https://docs.anthropic.com/en/docs/claude-code) on a local model, **Inkling 2 Mini**, served by [Splash](https://github.com/incoai/splash) on an Apple-silicon Mac. The agent works in a sandbox on a Linux machine, and a stronger reviewer (you, or a Claude session) checks every diff.
 
@@ -31,8 +31,8 @@ Running everything on one Mac is not supported yet: the wrapper uses Linux tools
 On the Mac:
 
 ```bash
-git clone https://github.com/quyenxtran/inkling-harness.git
-inkling-harness/server/install-server.sh
+git clone https://github.com/quyenxtran/inkling-for-claude-code.git
+inkling-for-claude-code/server/install-server.sh
 ~/.local/bin/inkling-server book test 120 && ~/.local/bin/inkling-server release test
 ```
 
@@ -41,8 +41,8 @@ Already have the weights? Pass `INKLING_MODEL=/path/to/Inkling-2-Mini-AD-Q4_K.gg
 On the Linux machine:
 
 ```bash
-git clone https://github.com/quyenxtran/inkling-harness.git
-inkling-harness/client/install-client.sh
+git clone https://github.com/quyenxtran/inkling-for-claude-code.git
+inkling-for-claude-code/client/install-client.sh
 export INKLING_SSH_HOST=my-mac
 ```
 
